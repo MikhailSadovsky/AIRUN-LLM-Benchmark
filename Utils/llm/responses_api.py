@@ -1,6 +1,6 @@
 from datetime import datetime
 from time import sleep
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from openai import OpenAI
 from openai.types.shared_params import Reasoning
 from openai.types.responses import (
@@ -11,14 +11,18 @@ from openai.types.responses import (
     ResponseOutputText,
     ResponseReasoningItem,
     ResponseFunctionToolCall,
+    ResponseInputTextParam,
+    ResponseInputImageParam,
+    ResponseFunctionToolCallParam,
 )
 
 from Utils.llm.ai_message import AIMessage, TextAIMessageContent
-from Utils.llm.ai_tool import AIToolSet
-from Utils.llm.message_formatter import get_formatter_factory, FormatterProvider
+from Utils.llm.providers.factory import get_provider_factory
+from Utils.llm.message_formatter import FormatterProvider
 from Utils.llm.config import Model
+from Utils.llm.ai_tool import AIToolSet
 
-# Responses API Example 
+# Responses API Example
 """
 from openai import OpenAI
 client = OpenAI()
@@ -50,11 +54,11 @@ response = client.responses.create(
       "summary": [
         {
           "type": "summary_text",
-          "text": "**Planning app code update**\n\nThe user wants to rewrite outdated app code to use the latest React version with functional components and hooks while introducing TypeScript. They plan to start by using a function to list the existing file structure, then analyze each file and propose a new structure. Importantly, I shouldn't provide any unrequested content yet, so I’ll focus on making that initial call to list the files so the user can move to the next step."
+          "text": "**Planning app code update**\n\nThe user wants to rewrite outdated app code to use the latest React version with functional components and hooks while introducing TypeScript. They plan to start by using a function to list the existing file structure, then analyze each file and propose a new structure. Importantly, I shouldn't provide any unrequested content yet, so I'll focus on making that initial call to list the files so the user can move to the next step."
         },
         {
           "type": "summary_text",
-          "text": "**Preparing to list files**\n\nI need to start by calling a function to get the current file structure, so my next message will focus on that. I'll make the call to list the files, and then I have to wait for the result. It’s an important first step, so I’m getting everything ready for this function call in the commentary. Once I have the file structure, I can move on to the next steps with the user."
+          "text": "**Preparing to list files**\n\nI need to start by calling a function to get the current file structure, so my next message will focus on that. I'll make the call to list the files, and then I have to wait for the result. It's an important first step, so I'm getting everything ready for this function call in the commentary. Once I have the file structure, I can move on to the next steps with the user."
         }
       ]
     },
@@ -85,11 +89,11 @@ response = client.responses.create(
       "summary": [
         {
           "type": "summary_text",
-          "text": "**Clarifying the user's request**\n\nThe user is asking if the file list is okay, which might mean they want to confirm its correctness. I think it’s best to seek clarification. I could say something like, \"I've listed these files. Are these the ones for the legacy app? If so, we can proceed with reading the content.\" I also need to consider that the list includes irrelevant files, so I should verify they're looking for code files before continuing."
+          "text": "**Clarifying the user's request**\n\nThe user is asking if the file list is okay, which might mean they want to confirm its correctness. I think it's best to seek clarification. I could say something like, \"I've listed these files. Are these the ones for the legacy app? If so, we can proceed with reading the content.\" I also need to consider that the list includes irrelevant files, so I should verify they're looking for code files before continuing."
         },
         {
           "type": "summary_text",
-          "text": "**Seeking confirmation on file list**\n\nI need to clarify with the user about the file list since it includes non-code files. I could ask, “Are these the actual files you need? Do you have any code?” I should provide a concise message stating the files listed, like file1.txt, file2.txt, and image1.png, and confirm if these represent the legacy app code. I’ll ask if I should proceed to read their content or if there's an issue that needs addressing."
+          "text": "**Seeking confirmation on file list**\n\nI need to clarify with the user about the file list since it includes non-code files. I could ask, \"Are these the actual files you need? Do you have any code?\" I should provide a concise message stating the files listed, like file1.txt, file2.txt, and image1.png, and confirm if these represent the legacy app code. I'll ask if I should proceed to read their content or if there's an issue that needs addressing."
         }
       ]
     },
@@ -99,7 +103,7 @@ response = client.responses.create(
       "content": [
         {
           "type": "output_text",
-          "text": "I’ve retrieved the following file list:\n\n• file1.txt  \n• file2.txt  \n• image1.png  \n• document.pdf  \n• notes.docx  \n\nDo these represent your legacy app’s codebase? If so, shall I proceed to request and analyze each file’s contents?"
+          "text": "I've retrieved the following file list:\n\n• file1.txt  \n• file2.txt  \n• image1.png  \n• document.pdf  \n• notes.docx  \n\nDo these represent your legacy app's codebase? If so, shall I proceed to request and analyze each file's contents?"
         }
       ]
     }
@@ -132,7 +136,9 @@ response = client.responses.create(
 """
 
 
-def request_openai_responses_data(system_prompt: str, messages: List[AIMessage], model: Model, tools: AIToolSet = None) -> Dict[str, Any]:
+def request_data(
+    system_prompt: str, messages: List[AIMessage], model: Model, tools: Optional[AIToolSet] = None
+) -> Dict[str, Any]:  # tools can be None
     """
     Request data from OpenAI Responses API.
 
@@ -148,30 +154,45 @@ def request_openai_responses_data(system_prompt: str, messages: List[AIMessage],
         Exception: If API request fails or configuration is invalid
     """
     config = model()
-    developer_message: List[ResponseInputItemParam] = [EasyInputMessageParam(role="developer", content=system_prompt)]
-    formatter_factory = get_formatter_factory(FormatterProvider.OPENAI_RESPONSES)
-    
-    input_messages: List[ResponseInputItemParam] = []
-    for message in messages:
-        api_message_content: List[ResponseInputContentParam] = []
-        for content in message.content:
-            try:
-                formatted_content = formatter_factory.format_content(content)
-                api_message_content.extend(formatted_content)
-            except ValueError as e:
-                print(f"OpenAI responses API: {e}")
+    serializer_factory = get_provider_factory(FormatterProvider.OPENAI_RESPONSES)
 
-        # ToDo: incorrect, this code add only messages with roles and content, but responses API need different formats, look above example
-        input_messages.append(
-            EasyInputMessageParam(role="user" if message.role == "user" else "assistant", content=api_message_content)
-        )
+    # Use the new serialization functionality
+    serialized_messages = serializer_factory.serialize_messages(messages, system_prompt)
+
+    # Convert to the expected ResponseInputItemParam format
+    input_messages: List[ResponseInputItemParam] = []
+    for msg in serialized_messages:
+        if "role" in msg and "content" in msg:
+            # Convert content to proper ResponseInputContentParam format
+            api_content: List[ResponseInputContentParam] = []
+            for content in msg["content"]:
+                if isinstance(content, dict):
+                    if content.get("type") == "input_text":
+                        api_content.append(ResponseInputTextParam(type="input_text", text=content["text"]))
+                    elif content.get("type") == "input_image":
+                        api_content.append(
+                            ResponseInputImageParam(
+                                type="input_image", image_url=content["image_url"], detail=content.get("detail", "auto")
+                            )
+                        )
+                else:
+                    # If it's already a ResponseInputContentParam, use it directly
+                    api_content.append(content)
+
+            input_messages.append(EasyInputMessageParam(role=msg["role"], content=api_content))
+        elif "type" in msg:
+            # Handle special message types (function_call, function_call_output, reasoning)
+            # These are handled differently in the OpenAI Responses API
+            # For now, we'll skip them as they need special handling
+            # TODO: Implement proper handling for these message types
+            pass
 
     try:
         client = OpenAI()
         resp = client.responses.create(
-            tools=tools.to_openai_responses_format() if tools else None,
+            tools=serializer_factory.format_tools(tools),
             model=config["model_id"],
-            input=developer_message + input_messages,
+            input=input_messages,
             max_output_tokens=config["max_tokens"],
             temperature=config["temperature"],
             reasoning=Reasoning(effort=config["reasoning_effort"]),
@@ -201,7 +222,7 @@ def request_openai_responses_data(system_prompt: str, messages: List[AIMessage],
             and isinstance(item.content[0], ResponseOutputText)
             and len(item.content) > 0
         ),
-        None
+        None,
     )
     reasoning = "\n".join(
         summary.text
@@ -236,7 +257,7 @@ def request_openai_responses_data(system_prompt: str, messages: List[AIMessage],
 
 
 if __name__ == "__main__":
-    data = request_openai_responses_data(
+    data = request_data(
         system_prompt="You should answer in french.",
         messages=[AIMessage(role="user", content=[TextAIMessageContent(text="Send me a recipe for banana bread.")])],
         model=Model.OpenAi_o3_0416,

@@ -1,11 +1,41 @@
 import base64
 import json
-from typing import Literal
+from typing import Literal, List, Union, Sequence
+from abc import ABC, abstractmethod
 
 MediaType = Literal["image/jpeg", "image/png", "image/gif"]
 
-class AIMessageContent:
-    pass
+
+class AIMessageContent(ABC):
+    """Abstract base class for all AI message content types"""
+
+    @abstractmethod
+    def __str__(self) -> str:
+        pass
+
+
+class AIMessageContentFactory:
+    """Factory for creating different types of AI message content"""
+
+    @staticmethod
+    def create_text(text: str) -> "TextAIMessageContent":
+        """Create a text message content"""
+        return TextAIMessageContent(text)
+
+    @staticmethod
+    def create_tool_call(name: str, arguments: dict, tool_id: str) -> "ToolCallAIMessageContent":
+        """Create a tool call message content"""
+        return ToolCallAIMessageContent(name, arguments, tool_id)
+
+    @staticmethod
+    def create_tool_response(name: str, result: str, tool_id: str) -> "ToolResponseAIMessageContent":
+        """Create a tool response message content"""
+        return ToolResponseAIMessageContent(name, result, tool_id)
+
+    @staticmethod
+    def create_image(file_name: str, binary_content: bytes) -> "ImageAIMessageContent":
+        """Create an image message content"""
+        return ImageAIMessageContent(file_name, binary_content)
 
 
 class TextAIMessageContent(AIMessageContent):
@@ -67,11 +97,7 @@ class ToolCallAIMessageContent(AIMessageContent):
         self.id = id
 
     def __str__(self):
-        return json.dumps({
-            "name": self.name,
-            "arguments": self.arguments,
-            "id": self.id
-        })
+        return json.dumps({"name": self.name, "arguments": self.arguments, "id": self.id})
 
 
 class ToolResponseAIMessageContent(AIMessageContent):
@@ -86,20 +112,36 @@ class ToolResponseAIMessageContent(AIMessageContent):
         self.id = id
 
     def __str__(self):
-        return json.dumps({
-            "name": self.name,
-            "result": self.result,
-            "id": self.id
-        })
+        return json.dumps({"name": self.name, "result": self.result, "id": self.id})
 
 
 class AIMessage:
-    role: str
-    content: list[AIMessageContent]
+    """AI Message with proper type safety and factory pattern support"""
 
-    def __init__(self, role: str, content: list[AIMessageContent]):
+    def __init__(self, role: str, content: List[AIMessageContent]):
         self.role = role
         self.content = content
+
+    @classmethod
+    def create_user_message(cls, content: Union[str, Sequence[AIMessageContent]]) -> "AIMessage":
+        """Factory method to create user messages"""
+        if isinstance(content, str):
+            return cls("user", [AIMessageContentFactory.create_text(content)])
+        return cls("user", list(content))
+
+    @classmethod
+    def create_assistant_message(cls, content: Union[str, Sequence[AIMessageContent]]) -> "AIMessage":
+        """Factory method to create assistant messages"""
+        if isinstance(content, str):
+            return cls("assistant", [AIMessageContentFactory.create_text(content)])
+        return cls("assistant", list(content))
+
+    @classmethod
+    def create_system_message(cls, content: Union[str, Sequence[AIMessageContent]]) -> "AIMessage":
+        """Factory method to create system messages"""
+        if isinstance(content, str):
+            return cls("system", [AIMessageContentFactory.create_text(content)])
+        return cls("system", list(content))
 
     def __str__(self):
         return json.dumps({"role": self.role, "content": [c.__str__() for c in self.content]}, indent=4)
